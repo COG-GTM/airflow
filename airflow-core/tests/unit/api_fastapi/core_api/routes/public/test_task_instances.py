@@ -2063,6 +2063,28 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         assert (num_entries_batch1 + num_entries_batch2) == ti_count
         assert response_batch1 != response_batch2
 
+    @pytest.mark.parametrize("order_by", [["-run_after", "id"], ["-start_date", "id"], ["map_index", "id"]])
+    def test_offset_pages_match_full_ordered_list(self, test_client, session, order_by):
+        self.create_task_instances(session, dag_id="example_python_operator")
+        self.create_task_instances(session, dag_id="example_skip_dag")
+
+        full = test_client.get("/dags/~/dagRuns/~/taskInstances", params={"limit": 100, "order_by": order_by})
+        assert full.status_code == 200, full.json()
+        full_tis = full.json()["task_instances"]
+        assert len(full_tis) == full.json()["total_entries"] > 6
+
+        paged_tis = []
+        for offset in range(0, len(full_tis), 4):
+            page = test_client.get(
+                "/dags/~/dagRuns/~/taskInstances",
+                params={"limit": 4, "offset": offset, "order_by": order_by},
+            )
+            assert page.status_code == 200, page.json()
+            assert page.json()["total_entries"] == len(full_tis)
+            paged_tis.extend(page.json()["task_instances"])
+
+        assert paged_tis == full_tis
+
     def test_cursor_pagination_first_page(self, test_client, session):
         """First page with cursor='' returns cursor response without needing a real token."""
         dag_id = "example_python_operator"

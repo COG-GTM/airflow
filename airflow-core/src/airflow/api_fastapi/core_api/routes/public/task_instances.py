@@ -665,14 +665,18 @@ def get_task_instances(
             ),
         )
 
-    task_instance_select, total_entries = paginated_select(
-        statement=query,
+    # Page over narrow task instance ids first, then eager load only that page, so the
+    # database does not join and sort the wide related rows of every matching task instance.
+    page_ids_select, total_entries = paginated_select(
+        statement=query.with_only_columns(TI.id),
         filters=filters,
         order_by=order_by,
         offset=offset,
         limit=limit,
         session=session,
     )
+    page_ids = page_ids_select.subquery()
+    task_instance_select = order_by.to_orm(query.join(page_ids, TI.id == page_ids.c.id))
     task_instances = list(session.scalars(task_instance_select))
     return TaskInstanceCollectionResponse(
         task_instances=task_instances,
