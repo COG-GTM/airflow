@@ -21,6 +21,7 @@ import datetime as dt
 import itertools
 import math
 import os
+import re
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from unittest import mock
@@ -1874,7 +1875,7 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         Combining explicit join() with joinedload() on the same tables causes SQLAlchemy
         to emit duplicate JOINs (dag_run twice, dag_version twice). By relying solely on
         joinedload via eager_load_TI_and_TIH_for_validation, each table must appear
-        exactly once in the SQL emitted by the real endpoint.
+        exactly once in each query level of the SQL emitted by the real endpoint.
         """
         from sqlalchemy import event
 
@@ -1898,10 +1899,24 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         # Find all statements that query task_instance joined with dag_run
         ti_queries = [s for s in executed_statements if "FROM TASK_INSTANCE" in s and "JOIN DAG_RUN" in s]
         assert ti_queries, "Expected at least one query selecting from task_instance with JOIN dag_run"
+        page_subquery = re.compile(
+            r"JOIN \(SELECT TASK_INSTANCE\.ID AS ID\s+FROM .*?\sLIMIT .*?\) AS ANON_1", re.DOTALL
+        )
+        assert any(page_subquery.search(q) for q in ti_queries), (
+            "Expected a limited page of task instance ids only to be selected before eager loading"
+        )
         for q in ti_queries:
-            assert q.count("JOIN DAG_RUN") == 1, "dag_run must appear exactly once in JOINs"
-            if "JOIN DAG_VERSION" in q:
-                assert q.count("JOIN DAG_VERSION") == 1, "dag_version must appear exactly once in JOINs"
+            # Split the page subquery, rendered as "JOIN (SELECT ...) AS anon_1", from the outer query.
+            page_start, page_end = q.find("JOIN (SELECT "), q.find(") AS ANON_1")
+            scopes = (
+                [q] if page_start == -1 else [q[page_start + 4 : page_end], q[:page_start] + q[page_end:]]
+            )
+            for scope in scopes:
+                assert scope.count("JOIN DAG_RUN") == 1, "dag_run must appear exactly once in JOINs"
+                if "JOIN DAG_VERSION" in scope:
+                    assert scope.count("JOIN DAG_VERSION") == 1, (
+                        "dag_version must appear exactly once in JOINs"
+                    )
 
     def test_return_TI_only_from_readable_dags(self, test_client, session):
         task_instances = {
@@ -2062,6 +2077,28 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         assert response_batch1.json()["total_entries"] == response_batch2.json()["total_entries"] == ti_count
         assert (num_entries_batch1 + num_entries_batch2) == ti_count
         assert response_batch1 != response_batch2
+
+    @pytest.mark.parametrize("order_by", [["-run_after", "id"], ["-start_date", "id"], ["map_index", "id"]])
+    def test_offset_pages_match_full_ordered_list(self, test_client, session, order_by):
+        self.create_task_instances(session, dag_id="example_python_operator")
+        self.create_task_instances(session, dag_id="example_skip_dag")
+
+        full = test_client.get("/dags/~/dagRuns/~/taskInstances", params={"limit": 100, "order_by": order_by})
+        assert full.status_code == 200, full.json()
+        full_tis = full.json()["task_instances"]
+        assert len(full_tis) == full.json()["total_entries"] > 6
+
+        paged_tis = []
+        for offset in range(0, len(full_tis), 4):
+            page = test_client.get(
+                "/dags/~/dagRuns/~/taskInstances",
+                params={"limit": 4, "offset": offset, "order_by": order_by},
+            )
+            assert page.status_code == 200, page.json()
+            assert page.json()["total_entries"] == len(full_tis)
+            paged_tis.extend(page.json()["task_instances"])
+
+        assert paged_tis == full_tis
 
     def test_cursor_pagination_first_page(self, test_client, session):
         """First page with cursor='' returns cursor response without needing a real token."""
