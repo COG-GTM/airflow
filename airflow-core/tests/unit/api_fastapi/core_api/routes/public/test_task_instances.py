@@ -1898,8 +1898,11 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         # Find all statements that query task_instance joined with dag_run
         ti_queries = [s for s in executed_statements if "FROM TASK_INSTANCE" in s and "JOIN DAG_RUN" in s]
         assert ti_queries, "Expected at least one query selecting from task_instance with JOIN dag_run"
+        assert any("JOIN (SELECT TASK_INSTANCE.ID " in q for q in ti_queries), (
+            "Expected the page of task instance ids to be selected before eager loading"
+        )
         for q in ti_queries:
-            # The page of task instance ids is selected in a subquery with its own joins.
+            # Split the page subquery, rendered as "JOIN (SELECT ...) AS anon_1", from the outer query.
             page_start, page_end = q.find("JOIN (SELECT "), q.find(") AS ANON_1")
             scopes = (
                 [q] if page_start == -1 else [q[page_start + 4 : page_end], q[:page_start] + q[page_end:]]
