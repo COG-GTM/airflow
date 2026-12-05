@@ -1874,7 +1874,7 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         Combining explicit join() with joinedload() on the same tables causes SQLAlchemy
         to emit duplicate JOINs (dag_run twice, dag_version twice). By relying solely on
         joinedload via eager_load_TI_and_TIH_for_validation, each table must appear
-        exactly once in the SQL emitted by the real endpoint.
+        exactly once in each query level of the SQL emitted by the real endpoint.
         """
         from sqlalchemy import event
 
@@ -1899,9 +1899,17 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         ti_queries = [s for s in executed_statements if "FROM TASK_INSTANCE" in s and "JOIN DAG_RUN" in s]
         assert ti_queries, "Expected at least one query selecting from task_instance with JOIN dag_run"
         for q in ti_queries:
-            assert q.count("JOIN DAG_RUN") == 1, "dag_run must appear exactly once in JOINs"
-            if "JOIN DAG_VERSION" in q:
-                assert q.count("JOIN DAG_VERSION") == 1, "dag_version must appear exactly once in JOINs"
+            # The page of task instance ids is selected in a subquery with its own joins.
+            page_start, page_end = q.find("JOIN (SELECT "), q.find(") AS ANON_1")
+            scopes = (
+                [q] if page_start == -1 else [q[page_start + 4 : page_end], q[:page_start] + q[page_end:]]
+            )
+            for scope in scopes:
+                assert scope.count("JOIN DAG_RUN") == 1, "dag_run must appear exactly once in JOINs"
+                if "JOIN DAG_VERSION" in scope:
+                    assert scope.count("JOIN DAG_VERSION") == 1, (
+                        "dag_version must appear exactly once in JOINs"
+                    )
 
     def test_return_TI_only_from_readable_dags(self, test_client, session):
         task_instances = {
