@@ -21,6 +21,7 @@ import datetime as dt
 import itertools
 import math
 import os
+import re
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from unittest import mock
@@ -1898,8 +1899,11 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         # Find all statements that query task_instance joined with dag_run
         ti_queries = [s for s in executed_statements if "FROM TASK_INSTANCE" in s and "JOIN DAG_RUN" in s]
         assert ti_queries, "Expected at least one query selecting from task_instance with JOIN dag_run"
-        assert any("JOIN (SELECT TASK_INSTANCE.ID " in q for q in ti_queries), (
-            "Expected the page of task instance ids to be selected before eager loading"
+        page_subquery = re.compile(
+            r"JOIN \(SELECT TASK_INSTANCE\.ID AS ID\s+FROM .*?\sLIMIT .*?\) AS ANON_1", re.DOTALL
+        )
+        assert any(page_subquery.search(q) for q in ti_queries), (
+            "Expected a limited page of task instance ids only to be selected before eager loading"
         )
         for q in ti_queries:
             # Split the page subquery, rendered as "JOIN (SELECT ...) AS anon_1", from the outer query.
